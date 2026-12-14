@@ -95,8 +95,9 @@ jobs:
         if: steps.meta.outputs.stack_type == 'iaas'
         run: |
           python3 -m pip install --upgrade pip
-          pip install ansible-core azure-identity azure-mgmt-compute azure-mgmt-network azure-mgmt-resource
+          pip install ansible-core azure-identity azure-mgmt-compute azure-mgmt-network azure-mgmt-resource msrestazure
           ansible-galaxy collection install -r ansible/requirements.yml
+          pip install -r ~/.ansible/collections/ansible_collections/azure/azcollection/requirements.txt || true
 
       - name: Generate OIDC Token for Ansible
         if: steps.meta.outputs.stack_type == 'iaas'
