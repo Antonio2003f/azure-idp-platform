@@ -55,7 +55,7 @@ resource "azurerm_virtual_network" "this" {
   name                = "vnet-idp-${var.environment_name}"
   location            = var.location
   resource_group_name = var.resource_group_name
-  address_space       = ["10.0.0.0/16"]
+  address_space       = ["10.10.0.0/16"]
   tags                = var.tags
 }
 
