@@ -1,8 +1,8 @@
-plugin: azure.azurecollection.azure_rm
+plugin: azure.azcollection.azure_rm
 auth_source: auto
 
 include_vm_resource_groups:
-  - "rg-idp-{{lookup('env','TARGET_ENV')}}"
+  - "rg-idp-{{ lookup('env', 'TARGET_ENV') }}"
 
 hostvar_expressions:
   ansible_host: public_ipv4_addresses | first
@@ -14,4 +14,4 @@ keyed_groups:
     key: tags.Environment
 
 conditional_groups:
-  - target_web_nodes: "'web-node' in (tags.Role | default([]))"
+  target_web_nodes: "'web-node' in (tags.Role | default(''))"

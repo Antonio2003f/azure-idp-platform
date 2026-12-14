@@ -3,25 +3,28 @@
   hosts: target_web_nodes
   gather_facts: true
   vars:
-    env_name: "{{ lookup('env','TARGET_ENV') | default('unknown', true) }}"
-    requested_by: "{{lookup('env','REQUESTED_BY') | default('developer', true) }}"
+    env_name: "{{ lookup('env', 'TARGET_ENV') | default('unknown', true) }}"
+    requested_by: "{{ lookup('env', 'REQUESTED_BY') | default('developer', true) }}"
 
   tasks:
     - name: Wait for cloud-init / apt lock to finish on fresh Ubuntu VM
       ansible.builtin.wait_for:
-        path: /var/lib/cloud/instance/boot_finished
+        path: /var/lib/cloud/instance/boot-finished
         state: present
         timeout: 300
+
     - name: Update apt cache and install baseline packages
       ansible.builtin.apt:
-        update_cache: yes
+        update_cache: true
         cache_valid_time: 3600
+        state: present
         name:
           - nginx
           - ca-certificates
           - curl
           - ufw
           - fail2ban
+
     - name: Harden SSH configuration (disable root login and password auth)
       ansible.builtin.lineinfile:
         path: /etc/ssh/sshd_config
@@ -29,13 +32,14 @@
         line: "{{ item.line }}"
         state: present
       loop:
-        - { regexp: "^PermitRootLogin", line: "PermitRootLogin no" }
+        - { regexp: "^#?PermitRootLogin", line: "PermitRootLogin no" }
         - {
-            regexp: "^PasswordAuthentication",
+            regexp: "^#?PasswordAuthentication",
             line: "PasswordAuthentication no",
           }
         - { regexp: "^#?X11Forwarding", line: "X11Forwarding no" }
       notify: Restart SSH
+
     - name: Configure UFW default policies
       community.general.ufw:
         direction: "{{ item.direction }}"
@@ -48,13 +52,16 @@
       community.general.ufw:
         rule: allow
         port: "{{ item }}"
+        proto: tcp
       loop:
-        - 22
-        - 80
-        - 443
+        - "22"
+        - "80"
+        - "443"
+
     - name: Enable UFW firewall
       community.general.ufw:
         state: enabled
+
     - name: Deploy custom IDP environment landing page
       ansible.builtin.copy:
         dest: /var/www/html/index.html
