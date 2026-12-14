@@ -37,7 +37,7 @@ jobs:
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: context.issue.number,
-                body: ` **Unauthorized Approval:** User @${sender} (\`${perm.permission}\`) does not have Platform Admin (\`write\`/\`admin\`) permissions to approve infrastructure provisioning.`
+                body: `🚫 **Unauthorized Approval:** User @${sender} does not have Platform Admin permissions.`
               });
               core.setFailed(`User ${sender} is not authorized to approve.`);
             }
@@ -67,7 +67,7 @@ jobs:
           terraform_version: "1.9.8"
           terraform_wrapper: false
 
-      - name: Terraform Init & Apply
+      - name: Terraform Init and Apply
         id: tf_apply
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: |
@@ -83,7 +83,7 @@ jobs:
           echo "endpoint_url=$ENDPOINT_URL" >> $GITHUB_OUTPUT
           echo "rg_name=$RG_NAME" >> $GITHUB_OUTPUT
 
-      - name: Extract Ephemeral SSH Key (IaaS only)
+      - name: Extract Ephemeral SSH Key
         if: steps.meta.outputs.stack_type == 'iaas'
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: |
@@ -91,14 +91,14 @@ jobs:
           terraform output -raw vm_ssh_private_key > ~/.ssh/idp_vm_key
           chmod 600 ~/.ssh/idp_vm_key
 
-      - name: Setup Python & Ansible with Azure Collection
+      - name: Setup Python and Ansible
         if: steps.meta.outputs.stack_type == 'iaas'
         run: |
           python3 -m pip install --upgrade pip
           pip install ansible-core azure-identity azure-mgmt-compute azure-mgmt-network azure-mgmt-resource
           ansible-galaxy collection install -r ansible/requirements.yml
 
-      - name: Generate OIDC Token for Ansible Dynamic Inventory
+      - name: Generate OIDC Token for Ansible
         if: steps.meta.outputs.stack_type == 'iaas'
         id: oidc_ansible
         run: |
@@ -107,7 +107,7 @@ jobs:
           echo "$OIDC_TOKEN" > /tmp/azure_oidc_token
           echo "token_file=/tmp/azure_oidc_token" >> $GITHUB_OUTPUT
 
-      - name: Run Ansible Playbook via Dynamic Inventory
+      - name: Run Ansible Playbook
         if: steps.meta.outputs.stack_type == 'iaas'
         working-directory: ansible
         env:
@@ -118,7 +118,6 @@ jobs:
           TARGET_ENV: ${{ steps.meta.outputs.env_name }}
           REQUESTED_BY: ${{ steps.meta.outputs.requested_by }}
         run: |
-          # Asteptam 15 secunde propagarea IP-ului in Azure Resource Graph
           sleep 15
           ansible-inventory -i inventory/azure_rm.yml --graph
           ansible-playbook -i inventory/azure_rm.yml playbooks/setup-web-node.yml \
@@ -140,7 +139,7 @@ jobs:
           done
           echo "result=$STATUS" >> $GITHUB_OUTPUT
 
-      - name: Deliver Environment Credentials & Status to Issue
+      - name: Deliver Environment Status to Issue
         uses: actions/github-script@v7
         env:
           ENV_NAME: ${{ steps.meta.outputs.env_name }}
@@ -154,7 +153,7 @@ jobs:
               ? '✅ Hardened & Configured via Ansible (azure_rm)'
               : '✅ Managed Azure App Service (TLS 1.2 + Managed Identity)';
 
-            const body = [
+            const lines = [
               `### 🎉 Environment \`${process.env.ENV_NAME}\` is Live!`,
               '',
               '| Resource | Details |',
@@ -167,22 +166,11 @@ jobs:
               '',
               '---',
               '♻️ **Zero-Waste Reminder:** When you are finished testing, simply **Close this Issue** to automatically destroy all Azure resources and delete the Terraform workspace.'
-            ].join('\n');
+            ];
 
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
-              body: body
-            });
-
-
----
- **Zero-Waste Reminder:** When you are finished testing, simply **Close this Issue** to automatically destroy all Azure resources and delete the Terraform workspace.`;
-
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body: body
+              body: lines.join('\n')
             });

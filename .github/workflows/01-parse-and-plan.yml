@@ -5,9 +5,10 @@ on:
     types: [opened, edited]
 
 permissions:
-  id-token: write   
-  contents: write   
-  issues: write     
+  id-token: write
+  contents: write
+  issues: write
+
 env:
   ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
   ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -48,7 +49,7 @@ jobs:
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: context.issue.number,
-                body: ` **Validation Error:** Invalid Environment Name \`${envName}\`. Must be 3-20 lowercase alphanumeric characters or hyphens. Please edit the issue description to re-trigger.`
+                body: `❌ **Validation Error:** Invalid Environment Name \`${envName}\`. Must be 3-20 lowercase alphanumeric characters or hyphens.`
               });
               core.setFailed('Invalid environment name');
               return;
@@ -72,7 +73,7 @@ jobs:
             core.setOutput('instance_tier', instanceTier);
             core.setOutput('tfvars_path', `requests/${envName}.tfvars.json`);
 
-      - name: Commit tfvars.json to Git (Single Source of Truth)
+      - name: Commit tfvars.json to Git
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -88,7 +89,7 @@ jobs:
           terraform_version: "1.9.8"
           terraform_wrapper: false
 
-      - name: Terraform Init & Select Workspace
+      - name: Terraform Init and Select Workspace
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: |
           terraform init \
@@ -117,21 +118,23 @@ jobs:
           output_format: cli
           soft_fail: false
 
-      - name: Setup Infracost (FinOps)
-        if: secrets.INFRACOST_API_KEY != ''
+      - name: Setup Infracost
         uses: infracost/actions/setup@v3
         with:
           api-key: ${{ secrets.INFRACOST_API_KEY }}
 
       - name: Generate FinOps Cost Estimate
         id: infracost
-        if: secrets.INFRACOST_API_KEY != ''
+        continue-on-error: true
         working-directory: ${{ env.TF_WORKING_DIR }}
+        env:
+          INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
         run: |
-          infracost breakdown --path tfplan.json --format table --out-file infracost.txt
-          cat infracost.txt
+          if [ -n "$INFRACOST_API_KEY" ]; then
+            infracost breakdown --path tfplan.json --format table --out-file infracost.txt
+          fi
 
-      - name: Post Plan, Security & FinOps Report to Issue
+      - name: Post Plan Report to Issue
         uses: actions/github-script@v7
         env:
           CHECKOV_OUTCOME: ${{ steps.checkov.outcome }}
@@ -155,13 +158,12 @@ jobs:
               costSection = '```text\n' + costTable + '\n```';
             }
 
-            const comment = [
+            const lines = [
               `### 📋 IDP Provisioning Plan Ready for \`${envName}\``,
               '',
               '| Attribute | Value |',
               '| :--- | :--- |',
-              `| **Terraform Workspace** | \`${envName}\` |`,
-              `| **Stack / Tier** | \`${process.env.STACK_TYPE}\` / \`${process.env.INSTANCE_TIER}\` |`,
+              `| **Terraform Workspace** | \`${envName}\` \vert{}`, `\vert{} **Stack / Tier** \vert{} \`${process.env.STACK_TYPE}\` / \`${process.env.INSTANCE_TIER}\` |`,
               `| **Checkov Security Scan** | ${secBadge} |`,
               '',
               '#### 💰 FinOps Monthly Cost Estimate (Infracost)',
@@ -177,31 +179,11 @@ jobs:
               '',
               '---',
               '> **Governance Gate:** A Platform Admin must review the plan and add the `approved` label to this Issue to trigger provisioning.'
-            ].join('\n');
+            ];
 
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
-              body: comment
-            });
-
-####  FinOps Monthly Cost Estimate (Infracost)
-${costSection}
-
-<details>
-<summary>🔍 View Terraform Execution Plan</summary>
-
-\`\`\`hcl
-${planSummary}
-\`\`\`
-</details>
-
----
-> 
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body: comment
+              body: lines.join('\n')
             });
