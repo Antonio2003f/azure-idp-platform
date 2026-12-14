@@ -1,0 +1,110 @@
+---
+- name: Configure and harden IDP Web Node
+  hosts: target_web_nodes
+  gather_facts: true
+  vars:
+    env_name: "{{ lookup('env','TARGET_ENV') | default('unknown', true) }}"
+    requested_by: "{{lookup('env','REQUESTED_BY') | default('developer', true) }}"
+
+  tasks:
+    - name: Wait for cloud-init / apt lock to finish on fresh Ubuntu VM
+      ansible.builtin.wait_for:
+        path: /var/lib/cloud/instance/boot_finished
+        state: present
+        timeout: 300
+    - name: Update apt cache and install baseline packages
+      ansible.builtin.apt:
+        update_cache: yes
+        cache_valid_time: 3600
+        name:
+          - nginx
+          - ca-certificates
+          - curl
+          - ufw
+          - fail2ban
+    - name: Harden SSH configuration (disable root login and password auth)
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+        state: present
+      loop:
+        - { regexp: "^PermitRootLogin", line: "PermitRootLogin no" }
+        - {
+            regexp: "^PasswordAuthentication",
+            line: "PasswordAuthentication no",
+          }
+        - { regexp: "^#?X11Forwarding", line: "X11Forwarding no" }
+      notify: Restart SSH
+    - name: Configure UFW default policies
+      community.general.ufw:
+        direction: "{{ item.direction }}"
+        policy: "{{ item.policy }}"
+      loop:
+        - { direction: "incoming", policy: "deny" }
+        - { direction: "outgoing", policy: "allow" }
+
+    - name: Allow SSH and HTTP/HTTPS through UFW
+      community.general.ufw:
+        rule: allow
+        port: "{{ item }}"
+      loop:
+        - 22
+        - 80
+        - 443
+    - name: Enable UFW firewall
+      community.general.ufw:
+        state: enabled
+    - name: Deploy custom IDP environment landing page
+      ansible.builtin.copy:
+        dest: /var/www/html/index.html
+        owner: www-data
+        group: www-data
+        mode: "0644"
+        content: |
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="UTF-8">
+            <title>Azure IDP - {{ env_name }}</title>
+            <style>
+              body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
+              .card { background: #1e293b; padding: 2.5rem; border-radius: 12px; border: 1px solid #334155; max-width: 520px; box-shadow: 0 10px 25px rgba(0,0,0,0.4); }
+              .badge { background: #10b981; color: #064e3b; padding: 4px 12px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; }
+              h1 { margin-top: 1rem; color: #38bdf8; }
+              code { background: #0f172a; padding: 2px 6px; border-radius: 4px; color: #f472b6; }
+            </style>
+          </head>
+          <body>
+            <div class="card">
+              <span class="badge">PROVISIONED & HARDENED</span>
+              <h1>Environment: {{ env_name }}</h1>
+              <p><strong>Stack:</strong> IaaS (Ubuntu 24.04 LTS + Nginx + UFW)</p>
+              <p><strong>Requested by:</strong> @{{ requested_by }}</p>
+              <p><strong>Provisioned via:</strong> Terraform Workspace <code>{{ env_name }}</code></p>
+              <p><strong>Configured via:</strong> Ansible Dynamic Inventory (<code>azure_rm</code>)</p>
+              <p><strong>Host IP:</strong> {{ ansible_default_ipv4.address }}</p>
+            </div>
+          </body>
+          </html>
+      notify: Restart Nginx
+
+    - name: Ensure Nginx and Fail2Ban are started and enabled
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+      loop:
+        - nginx
+        - fail2ban
+
+  handlers:
+    - name: Restart SSH
+      ansible.builtin.service:
+        name: ssh
+        state: restarted
+
+    - name: Restart Nginx
+      ansible.builtin.service:
+        name: nginx
+        state: restarted

@@ -1,0 +1,184 @@
+name: "01 - Parse Request, Security Scan & Terraform Plan"
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  id-token: write   
+  contents: write   
+  issues: write     
+env:
+  ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+  ARM_USE_OIDC: true
+  TF_WORKING_DIR: terraform/environments
+
+jobs:
+  parse-and-plan:
+    if: contains(github.event.issue.labels.*.name, 'infra-request')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Parse Issue Form into tfvars.json
+        id: parse
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = context.payload.issue.body || '';
+            const extract = (heading) => {
+              const regex = new RegExp(`### ${heading}\\s+([^\\n#]+)`, 'i');
+              const match = body.match(regex);
+              return match ? match[1].trim() : '';
+            };
+
+            const envName = extract('Environment Name').toLowerCase();
+            const stackType = extract('Architecture Stack').toLowerCase();
+            const instanceTier = extract('Compute Tier').toLowerCase();
+            const location = extract('Azure Region').toLowerCase();
+
+            if (!/^[a-z0-9-]{3,20}$/.test(envName) || envName === 'default') {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: ` **Validation Error:** Invalid Environment Name \`${envName}\`. Must be 3-20 lowercase alphanumeric characters or hyphens. Please edit the issue description to re-trigger.`
+              });
+              core.setFailed('Invalid environment name');
+              return;
+            }
+
+            const tfvars = {
+              environment_name: envName,
+              stack_type: stackType,
+              instance_tier: instanceTier,
+              location: location,
+              requested_by: context.payload.issue.user.login,
+              issue_number: String(context.issue.number)
+            };
+
+            const fs = require('fs');
+            fs.mkdirSync('requests', { recursive: true });
+            fs.writeFileSync(`requests/${envName}.tfvars.json`, JSON.stringify(tfvars, null, 2));
+
+            core.setOutput('env_name', envName);
+            core.setOutput('stack_type', stackType);
+            core.setOutput('instance_tier', instanceTier);
+            core.setOutput('tfvars_path', `requests/${envName}.tfvars.json`);
+
+      - name: Commit tfvars.json to Git (Single Source of Truth)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${{ steps.parse.outputs.tfvars_path }}"
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(idp): register request for ${{ steps.parse.outputs.env_name }} (#${{ github.event.issue.number }})"
+            git push
+          fi
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Terraform Init & Select Workspace
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform init \
+            -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}" \
+            -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}" \
+            -backend-config="container_name=${{ vars.TFSTATE_CONTAINER }}"
+          terraform workspace select -or-create "${{ steps.parse.outputs.env_name }}"
+
+      - name: Terraform Plan
+        id: plan
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform plan \
+            -var-file="../../${{ steps.parse.outputs.tfvars_path }}" \
+            -out=tfplan \
+            -no-color | tee plan_output.txt
+          terraform show -json tfplan > tfplan.json
+
+      - name: Run Checkov Static Security Scan
+        id: checkov
+        continue-on-error: true
+        uses: bridgecrewio/checkov-action@master
+        with:
+          file: terraform/environments/tfplan.json
+          framework: terraform_plan
+          output_format: cli
+          soft_fail: false
+
+      - name: Setup Infracost (FinOps)
+        if: secrets.INFRACOST_API_KEY != ''
+        uses: infracost/actions/setup@v3
+        with:
+          api-key: ${{ secrets.INFRACOST_API_KEY }}
+
+      - name: Generate FinOps Cost Estimate
+        id: infracost
+        if: secrets.INFRACOST_API_KEY != ''
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          infracost breakdown --path tfplan.json --format table --out-file infracost.txt
+          cat infracost.txt
+
+      - name: Post Plan, Security & FinOps Report to Issue
+        uses: actions/github-script@v7
+        env:
+          CHECKOV_OUTCOME: ${{ steps.checkov.outcome }}
+          HAS_INFRACOST: ${{ secrets.INFRACOST_API_KEY != '' }}
+        with:
+          script: |
+            const fs = require('fs');
+            const envName = '${{ steps.parse.outputs.env_name }}';
+            const planRaw = fs.readFileSync('terraform/environments/plan_output.txt', 'utf8');
+            // Extragem doar rezumatul planului pentru lizibilitate maxima
+            const planSummary = planRaw.slice(-3000);
+
+            const secBadge = process.env.CHECKOV_OUTCOME === 'success'
+              ? ' **PASSED** (0 policy violations)'
+              : ' **WARNINGS/FAILURES** (Check workflow logs before approving)';
+
+            let costSection = '_Infracost API key not configured — skipping dollar estimate._';
+            if (process.env.HAS_INFRACOST === 'true' && fs.existsSync('terraform/environments/infracost.txt')) {
+              const costTable = fs.readFileSync('terraform/environments/infracost.txt', 'utf8');
+              costSection = '```text\n' + costTable + '\n```';
+            }
+
+            const comment = `###  IDP Provisioning Plan Ready for \`${envName}\`
+
+| Attribute | Value |
+| :--- | :--- |
+| **Terraform Workspace** | \`${envName}\` |
+| **Stack / Tier** | \`${{ steps.parse.outputs.stack_type }}\` / \`${{ steps.parse.outputs.instance_tier }}\` |
+| **Checkov Security Scan** | ${secBadge} |
+
+####  FinOps Monthly Cost Estimate (Infracost)
+${costSection}
+
+<details>
+<summary>🔍 View Terraform Execution Plan</summary>
+
+\`\`\`hcl
+${planSummary}
+\`\`\`
+</details>
+
+---
+> **Governance Gate:** A Platform Admin must review the plan and add the \`approved\` label to this Issue to trigger provisioning.`;
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: comment
+            });

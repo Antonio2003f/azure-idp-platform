@@ -1,0 +1,64 @@
+name: Request Cloud Environment (IDP)
+description: Provision an isolated, self-service Azure environment via Terraform & Ansible
+title: "[IDP] Environment Request: "
+labels: ["infra-request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Welcome to the **Azure Internal Developer Platform (IDP)**.
+        Fill out the form below. Our automated pipeline will validate security policies (**Checkov**), estimate monthly costs (**Infracost**), and generate a **Terraform Plan** for Platform Admin approval.
+
+  - type: input
+    id: env_name
+    attributes:
+      label: Environment Name
+      description: Unique identifier (3-20 chars, lowercase letters, numbers, hyphens only). Used as the Terraform Workspace name.
+      placeholder: e.g. dev-payments-01
+    validations:
+      required: true
+
+  - type: dropdown
+    id: stack_type
+    attributes:
+      label: Architecture Stack
+      description: Choose between managed PaaS (Azure App Service) or configurable IaaS (Ubuntu 24.04 VM + Ansible hardening).
+      options:
+        - paas
+        - iaas
+      default: 0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: instance_tier
+    attributes:
+      label: Compute Tier
+      description: "small = B1 (PaaS) / Standard_B1s (IaaS) | medium = S1 (PaaS) / Standard_B2s (IaaS)"
+      options:
+        - small
+        - medium
+      default: 0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: location
+    attributes:
+      label: Azure Region
+      options:
+        - eastus
+        - eastus2
+        - centralus
+      default: 0
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: governance
+    attributes:
+      label: FinOps & Zero-Waste Policy
+      description: Confirm that you understand this environment will be automatically destroyed when this Issue is closed.
+      options:
+        - label: I acknowledge that closing this Issue triggers an automated `terraform destroy` of all resources.
+          required: true

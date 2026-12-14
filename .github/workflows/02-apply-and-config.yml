@@ -1,0 +1,165 @@
+name: "02 - Provision Infrastructure & Ansible Configuration"
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  id-token: write
+  contents: read
+  issues: write
+
+env:
+  ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+  ARM_USE_OIDC: true
+  TF_WORKING_DIR: terraform/environments
+
+jobs:
+  verify-and-apply:
+    if: github.event.label.name == 'approved' && contains(github.event.issue.labels.*.name, 'infra-request')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Verify Approver RBAC Permissions
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const sender = context.payload.sender.login;
+            const { data: perm } = await github.rest.repos.getCollaboratorPermissionLevel({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              username: sender
+            });
+            if (!['admin', 'write'].includes(perm.permission)) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: ` **Unauthorized Approval:** User @${sender} (\`${perm.permission}\`) does not have Platform Admin (\`write\`/\`admin\`) permissions to approve infrastructure provisioning.`
+              });
+              core.setFailed(`User ${sender} is not authorized to approve.`);
+            }
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Extract Environment Metadata
+        id: meta
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = context.payload.issue.body || '';
+            const match = body.match(/### Environment Name\s+([^\n#]+)/i);
+            const envName = match[1].trim().toLowerCase();
+            const fs = require('fs');
+            const tfvars = JSON.parse(fs.readFileSync(`requests/${envName}.tfvars.json`, 'utf8'));
+            core.setOutput('env_name', envName);
+            core.setOutput('stack_type', tfvars.stack_type);
+            core.setOutput('requested_by', tfvars.requested_by);
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Terraform Init & Apply
+        id: tf_apply
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform init \
+            -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}" \
+            -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}" \
+            -backend-config="container_name=${{ vars.TFSTATE_CONTAINER }}"
+          terraform workspace select "${{ steps.meta.outputs.env_name }}"
+          terraform apply -var-file="../../requests/${{ steps.meta.outputs.env_name }}.tfvars.json" -auto-approve
+
+          ENDPOINT_URL=$(terraform output -raw endpoint_url)
+          RG_NAME=$(terraform output -raw resource_group_name)
+          echo "endpoint_url=$ENDPOINT_URL" >> $GITHUB_OUTPUT
+          echo "rg_name=$RG_NAME" >> $GITHUB_OUTPUT
+
+      - name: Extract Ephemeral SSH Key (IaaS only)
+        if: steps.meta.outputs.stack_type == 'iaas'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          mkdir -p ~/.ssh
+          terraform output -raw vm_ssh_private_key > ~/.ssh/idp_vm_key
+          chmod 600 ~/.ssh/idp_vm_key
+
+      - name: Setup Python & Ansible with Azure Collection
+        if: steps.meta.outputs.stack_type == 'iaas'
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install ansible-core azure-identity azure-mgmt-compute azure-mgmt-network azure-mgmt-resource
+          ansible-galaxy collection install -r ansible/requirements.yml
+
+      - name: Generate OIDC Token for Ansible Dynamic Inventory
+        if: steps.meta.outputs.stack_type == 'iaas'
+        id: oidc_ansible
+        run: |
+          OIDC_TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" | jq -r '.value')
+          echo "$OIDC_TOKEN" > /tmp/azure_oidc_token
+          echo "token_file=/tmp/azure_oidc_token" >> $GITHUB_OUTPUT
+
+      - name: Run Ansible Playbook via Dynamic Inventory
+        if: steps.meta.outputs.stack_type == 'iaas'
+        working-directory: ansible
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_FEDERATED_TOKEN_FILE: ${{ steps.oidc_ansible.outputs.token_file }}
+          TARGET_ENV: ${{ steps.meta.outputs.env_name }}
+          REQUESTED_BY: ${{ steps.meta.outputs.requested_by }}
+        run: |
+          # Asteptam 15 secunde propagarea IP-ului in Azure Resource Graph
+          sleep 15
+          ansible-inventory -i inventory/azure_rm.yml --graph
+          ansible-playbook -i inventory/azure_rm.yml playbooks/setup-web-node.yml \
+            --user azureuser \
+            --private-key ~/.ssh/idp_vm_key
+
+      - name: Run Post-Deployment Smoke Test
+        id: smoke
+        run: |
+          URL="${{ steps.tf_apply.outputs.endpoint_url }}"
+          STATUS="Pending Cold Start"
+          for i in {1..6}; do
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" "$URL" || true)
+            if [[ "$CODE" == "200" || "$CODE" == "403" ]]; then
+              STATUS="HTTP $CODE (Healthy)"
+              break
+            fi
+            sleep 10
+          done
+          echo "result=$STATUS" >> $GITHUB_OUTPUT
+
+      - name: Deliver Environment Credentials & Status to Issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = `###  Environment \`${{ steps.meta.outputs.env_name }}\` is Live!
+
+| Resource | Details |
+| :--- | :--- |
+| **Resource Group** | \`${{ steps.tf_apply.outputs.rg_name }}\` |
+| **Stack Type** | \`${{ steps.meta.outputs.stack_type }}\` |
+| **Endpoint URL** | ${{ steps.tf_apply.outputs.endpoint_url }} |
+| **Configuration Mgmt** | ${{ steps.meta.outputs.stack_type == 'iaas' ? ' Hardened & Configured via Ansible (`azure_rm`)' : '✅ Managed Azure App Service (TLS 1.2 + Managed Identity)' }} |
+| **Smoke Test** | \`${{ steps.smoke.outputs.result }}\` |
+
+---
+ **Zero-Waste Reminder:** When you are finished testing, simply **Close this Issue** to automatically destroy all Azure resources and delete the Terraform workspace.`;
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: body
+            });
