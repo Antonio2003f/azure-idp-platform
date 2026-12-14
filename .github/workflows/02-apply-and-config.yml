@@ -91,19 +91,22 @@ jobs:
           terraform output -raw vm_ssh_private_key > ~/.ssh/idp_vm_key
           chmod 600 ~/.ssh/idp_vm_key
 
-      - name: Setup Python and Ansible
+      - name: Setup Python 3.11
+        if: steps.meta.outputs.stack_type == 'iaas'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Ansible and Azure Collection
         if: steps.meta.outputs.stack_type == 'iaas'
         run: |
-          python3 -m venv /tmp/ansible-venv
-          /tmp/ansible-venv/bin/pip install --upgrade pip setuptools wheel
-          /tmp/ansible-venv/bin/pip install "ansible-core>=2.16,<2.18"
-          /tmp/ansible-venv/bin/ansible-galaxy collection install "azure.azcollection:>=3.1.0" community.general --force
+          python -m pip install --upgrade pip "setuptools<70" wheel
+          pip install "ansible-core>=2.16,<2.18"
+          ansible-galaxy collection install -r ansible/requirements.yml --force
           REQ_FILE=$(find ~/.ansible/collections/ansible_collections/azure/azcollection -maxdepth 2 -name "*requirements*.txt" | head -n 1)
-          echo "Using requirements file: $REQ_FILE"
-          if [ -n "$REQ_FILE" ]; then
-            /tmp/ansible-venv/bin/pip install -r "$REQ_FILE"
-          fi
-          /tmp/ansible-venv/bin/python -c "from msrestazure.azure_cloud import AZURE_PUBLIC_CLOUD; print('azure_cloud OK:', AZURE_PUBLIC_CLOUD.name)" || true
+          echo "Installing from: $REQ_FILE"
+          pip install -r "$REQ_FILE"
+          python -c "from ansible_collections.azure.azcollection.plugins.module_utils.azure_rm_common import azure_cloud; print('azure_cloud loaded:', azure_cloud)"
 
       - name: Generate OIDC Token for Ansible
         if: steps.meta.outputs.stack_type == 'iaas'
@@ -118,8 +121,6 @@ jobs:
         if: steps.meta.outputs.stack_type == 'iaas'
         working-directory: ansible
         env:
-          PATH: "/tmp/ansible-venv/bin:${{ env.PATH }}"
-          ANSIBLE_PYTHON_INTERPRETER: "/tmp/ansible-venv/bin/python"
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
