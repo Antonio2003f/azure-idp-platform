@@ -18,7 +18,7 @@ variable "stack_type" {
   description = "Tipul de stack pentru resursele Azure"
   type        = string
   validation {
-    condition     = contains(["iaas,paas"], var.stack_type)
+    condition     = contains(["iaas", "paas"], var.stack_type)
     error_message = "Tipul de stack trebuie sa fie 'iaas' sau 'paas'."
   }
 }
