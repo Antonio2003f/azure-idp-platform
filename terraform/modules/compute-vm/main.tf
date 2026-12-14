@@ -27,7 +27,7 @@ resource "azurerm_network_interface" "this" {
 
 }
 resource "azurerm_network_interface_security_group_association" "this" {
-  network_interface_id      = azurerm_network_interface.this.name
+  network_interface_id      = azurerm_network_interface.this.id
   network_security_group_id = var.nsg_id
 }
 
