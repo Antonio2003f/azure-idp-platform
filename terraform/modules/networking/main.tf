@@ -68,7 +68,7 @@ resource "azurerm_subnet" "this" {
   address_prefixes     = each.value.address_prefixes
 
   dynamic "delegation" {
-    for_each = each.value.delegation ? [1] : [0]
+    for_each = each.value.delegation ? [1] : []
     content {
       name = "webapp-delegation"
       service_delegation {
