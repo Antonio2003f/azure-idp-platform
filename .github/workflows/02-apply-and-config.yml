@@ -94,12 +94,17 @@ jobs:
       - name: Setup Python and Ansible
         if: steps.meta.outputs.stack_type == 'iaas'
         run: |
-          python3 -m pip install --upgrade pip
-          pip install "ansible-core>=2.16,<2.18"
-          ansible-galaxy collection install -r ansible/requirements.yml --force
-          REQ_FILE=$(find ~/.ansible/collections/ansible_collections/azure/azcollection -maxdepth 1 -name "requirements*.txt" | head -n 1)
-          echo "Installing Azure collection requirements from: $REQ_FILE"
-          pip install -r "$REQ_FILE"
+          python3 -m venv /tmp/ansible-venv
+          /tmp/ansible-venv/bin/pip install --upgrade pip
+          /tmp/ansible-venv/bin/pip install "ansible-core>=2.16,<2.18"
+          /tmp/ansible-venv/bin/ansible-galaxy collection install -r ansible/requirements.yml --force
+          ls -la ~/.ansible/collections/ansible_collections/azure/azcollection/
+          REQ_FILE=$(find ~/.ansible/collections/ansible_collections/azure/azcollection -maxdepth 2 -name "*requirements*.txt" | head -n 1)
+          echo "Found requirements file: $REQ_FILE"
+          if [ -n "$REQ_FILE" ]; then
+            /tmp/ansible-venv/bin/pip install -r "$REQ_FILE"
+          fi
+          /tmp/ansible-venv/bin/pip install azure-identity azure-common azure-mgmt-core azure-mgmt-compute azure-mgmt-network azure-mgmt-resource msrest msrestazure packaging
 
       - name: Generate OIDC Token for Ansible
         if: steps.meta.outputs.stack_type == 'iaas'
@@ -114,6 +119,7 @@ jobs:
         if: steps.meta.outputs.stack_type == 'iaas'
         working-directory: ansible
         env:
+          PATH: "/tmp/ansible-venv/bin:${{ env.PATH }}"
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
