@@ -5,8 +5,8 @@ locals {
       medium = "S1"
     }
     iaas = {
-      small  = "Standard_D2s_v3"
-      medium = "Standard_D4s_v3"
+      small  = "Standard_D2als_v6"
+      medium = "Standard_D2ads_v5"
     }
   }
   selected_sku = local.sku_map[var.stack_type][var.instance_tier]
