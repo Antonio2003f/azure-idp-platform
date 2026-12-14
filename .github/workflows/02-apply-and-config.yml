@@ -95,9 +95,11 @@ jobs:
         if: steps.meta.outputs.stack_type == 'iaas'
         run: |
           python3 -m pip install --upgrade pip
-          pip install ansible-core azure-identity azure-mgmt-compute azure-mgmt-network azure-mgmt-resource msrestazure
-          ansible-galaxy collection install -r ansible/requirements.yml
-          pip install -r ~/.ansible/collections/ansible_collections/azure/azcollection/requirements.txt || true
+          pip install "ansible-core>=2.16,<2.18"
+          ansible-galaxy collection install -r ansible/requirements.yml --force
+          REQ_FILE=$(find ~/.ansible/collections/ansible_collections/azure/azcollection -maxdepth 1 -name "requirements*.txt" | head -n 1)
+          echo "Installing Azure collection requirements from: $REQ_FILE"
+          pip install -r "$REQ_FILE"
 
       - name: Generate OIDC Token for Ansible
         if: steps.meta.outputs.stack_type == 'iaas'
