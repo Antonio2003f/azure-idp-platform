@@ -7,17 +7,16 @@ output "stack_type" {
   value       = var.stack_type
 }
 output "endpoint_url" {
-  description = "The url endpoint of the delivered app"
+  description = "URL-ul sau IP-ul public al aplicatiei livrate"
   value = var.stack_type == "paas" ? (
     "https://${module.app_stack[0].default_hostname}"
     ) : (
-    "http://${module.compute_vm[0].public_ip_address}"
+    "http://${module.compute_vm[0].public_ip}"
   )
 }
-
 output "vm_public_ip" {
-  description = "IP address of the VM if stack type is iaas"
-  value       = var.stack_type == "iaas" ? module.compute_vm[0].public_ip_address : "N/A"
+  description = "IP-ul public al VM-ului (doar pentru IaaS)"
+  value       = var.stack_type == "iaas" ? module.compute_vm[0].public_ip : "N/A"
 }
 output "vm_ssh_private_key" {
   description = "Cheia privata SSH generata dinamic pentru conectarea Ansible"
