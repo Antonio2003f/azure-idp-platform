@@ -135,32 +135,56 @@ jobs:
         uses: actions/github-script@v7
         env:
           CHECKOV_OUTCOME: ${{ steps.checkov.outcome }}
-          HAS_INFRACOST: ${{ secrets.INFRACOST_API_KEY != '' }}
+          ENV_NAME: ${{ steps.parse.outputs.env_name }}
+          STACK_TYPE: ${{ steps.parse.outputs.stack_type }}
+          INSTANCE_TIER: ${{ steps.parse.outputs.instance_tier }}
         with:
           script: |
             const fs = require('fs');
-            const envName = '${{ steps.parse.outputs.env_name }}';
+            const envName = process.env.ENV_NAME;
             const planRaw = fs.readFileSync('terraform/environments/plan_output.txt', 'utf8');
-            // Extragem doar rezumatul planului pentru lizibilitate maxima
             const planSummary = planRaw.slice(-3000);
 
             const secBadge = process.env.CHECKOV_OUTCOME === 'success'
-              ? ' **PASSED** (0 policy violations)'
-              : ' **WARNINGS/FAILURES** (Check workflow logs before approving)';
+              ? '✅ **PASSED** (0 policy violations)'
+              : '⚠️ **WARNINGS/FAILURES** (Check workflow logs before approving)';
 
             let costSection = '_Infracost API key not configured — skipping dollar estimate._';
-            if (process.env.HAS_INFRACOST === 'true' && fs.existsSync('terraform/environments/infracost.txt')) {
+            if (fs.existsSync('terraform/environments/infracost.txt')) {
               const costTable = fs.readFileSync('terraform/environments/infracost.txt', 'utf8');
               costSection = '```text\n' + costTable + '\n```';
             }
 
-            const comment = `###  IDP Provisioning Plan Ready for \`${envName}\`
+            const comment = [
+              `### 📋 IDP Provisioning Plan Ready for \`${envName}\``,
+              '',
+              '| Attribute | Value |',
+              '| :--- | :--- |',
+              `| **Terraform Workspace** | \`${envName}\` |`,
+              `| **Stack / Tier** | \`${process.env.STACK_TYPE}\` / \`${process.env.INSTANCE_TIER}\` |`,
+              `| **Checkov Security Scan** | ${secBadge} |`,
+              '',
+              '#### 💰 FinOps Monthly Cost Estimate (Infracost)',
+              costSection,
+              '',
+              '<details>',
+              '<summary>🔍 View Terraform Execution Plan</summary>',
+              '',
+              '```hcl',
+              planSummary,
+              '```',
+              '</details>',
+              '',
+              '---',
+              '> **Governance Gate:** A Platform Admin must review the plan and add the `approved` label to this Issue to trigger provisioning.'
+            ].join('\n');
 
-| Attribute | Value |
-| :--- | :--- |
-| **Terraform Workspace** | \`${envName}\` |
-| **Stack / Tier** | \`${{ steps.parse.outputs.stack_type }}\` / \`${{ steps.parse.outputs.instance_tier }}\` |
-| **Checkov Security Scan** | ${secBadge} |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: comment
+            });
 
 ####  FinOps Monthly Cost Estimate (Infracost)
 ${costSection}
@@ -174,8 +198,7 @@ ${planSummary}
 </details>
 
 ---
-> **Governance Gate:** A Platform Admin must review the plan and add the \`approved\` label to this Issue to trigger provisioning.`;
-
+> 
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,

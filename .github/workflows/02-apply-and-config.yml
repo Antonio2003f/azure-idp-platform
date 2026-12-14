@@ -142,17 +142,40 @@ jobs:
 
       - name: Deliver Environment Credentials & Status to Issue
         uses: actions/github-script@v7
+        env:
+          ENV_NAME: ${{ steps.meta.outputs.env_name }}
+          RG_NAME: ${{ steps.tf_apply.outputs.rg_name }}
+          STACK_TYPE: ${{ steps.meta.outputs.stack_type }}
+          ENDPOINT_URL: ${{ steps.tf_apply.outputs.endpoint_url }}
+          SMOKE_RESULT: ${{ steps.smoke.outputs.result }}
         with:
           script: |
-            const body = `###  Environment \`${{ steps.meta.outputs.env_name }}\` is Live!
+            const cfgMgmt = process.env.STACK_TYPE === 'iaas'
+              ? '✅ Hardened & Configured via Ansible (azure_rm)'
+              : '✅ Managed Azure App Service (TLS 1.2 + Managed Identity)';
 
-| Resource | Details |
-| :--- | :--- |
-| **Resource Group** | \`${{ steps.tf_apply.outputs.rg_name }}\` |
-| **Stack Type** | \`${{ steps.meta.outputs.stack_type }}\` |
-| **Endpoint URL** | ${{ steps.tf_apply.outputs.endpoint_url }} |
-| **Configuration Mgmt** | ${{ steps.meta.outputs.stack_type == 'iaas' ? ' Hardened & Configured via Ansible (`azure_rm`)' : '✅ Managed Azure App Service (TLS 1.2 + Managed Identity)' }} |
-| **Smoke Test** | \`${{ steps.smoke.outputs.result }}\` |
+            const body = [
+              `### 🎉 Environment \`${process.env.ENV_NAME}\` is Live!`,
+              '',
+              '| Resource | Details |',
+              '| :--- | :--- |',
+              `| **Resource Group** | \`${process.env.RG_NAME}\` |`,
+              `| **Stack Type** | \`${process.env.STACK_TYPE}\` |`,
+              `| **Endpoint URL** | ${process.env.ENDPOINT_URL} |`,
+              `| **Configuration Mgmt** | ${cfgMgmt} |`,
+              `| **Smoke Test** | \`${process.env.SMOKE_RESULT}\` |`,
+              '',
+              '---',
+              '♻️ **Zero-Waste Reminder:** When you are finished testing, simply **Close this Issue** to automatically destroy all Azure resources and delete the Terraform workspace.'
+            ].join('\n');
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: body
+            });
+
 
 ---
  **Zero-Waste Reminder:** When you are finished testing, simply **Close this Issue** to automatically destroy all Azure resources and delete the Terraform workspace.`;
