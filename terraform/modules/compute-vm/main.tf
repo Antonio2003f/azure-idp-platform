@@ -51,7 +51,7 @@ resource "azurerm_linux_virtual_machine" "this" {
   }
   source_image_reference {
     publisher = "Canonical"
-    offer     = "ubuntu_24_04-lts"
+    offer     = "ubuntu-24_04-lts"
     sku       = "server"
     version   = "latest"
   }
